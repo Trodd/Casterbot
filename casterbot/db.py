@@ -117,6 +117,14 @@ CREATE TABLE IF NOT EXISTS bracket_claims (
     slot_num INTEGER NOT NULL DEFAULT 1,
     UNIQUE(slot, role, slot_num)
 );
+
+CREATE TABLE IF NOT EXISTS rpc_keys (
+    id SERIAL PRIMARY KEY,
+    label TEXT NOT NULL DEFAULT '',
+    key_hash TEXT NOT NULL UNIQUE,
+    created_at INTEGER NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1
+);
 """
 
 _SQLITE_SCHEMA = """
@@ -206,6 +214,14 @@ CREATE TABLE IF NOT EXISTS bracket_claims (
     role TEXT NOT NULL,
     slot_num INTEGER NOT NULL DEFAULT 1,
     UNIQUE(slot, role, slot_num)
+);
+
+CREATE TABLE IF NOT EXISTS rpc_keys (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    label TEXT NOT NULL DEFAULT '',
+    key_hash TEXT NOT NULL UNIQUE,
+    created_at INTEGER NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1
 );
 """
 
@@ -1161,6 +1177,72 @@ async def get_setting(key: str) -> str | None:
             cursor = await db.execute("SELECT value FROM settings WHERE key = ?", (key,))
             row = await cursor.fetchone()
             return row[0] if row else None
+
+
+# -- RPC API Keys --
+
+
+async def create_rpc_key(label: str, key_hash: str) -> int:
+    """Create a new RPC API key. Returns the new key id."""
+    import time
+    now = int(time.time())
+    if _use_pg:
+        return await _pg_fetchval(
+            "INSERT INTO rpc_keys (label, key_hash, created_at, active) VALUES ($1, $2, $3, 1) RETURNING id",
+            label, key_hash, now,
+        )
+    else:
+        import aiosqlite
+        async with aiosqlite.connect(config.DB_PATH) as db:
+            cursor = await db.execute(
+                "INSERT INTO rpc_keys (label, key_hash, created_at, active) VALUES (?, ?, ?, 1)",
+                (label, key_hash, now),
+            )
+            await db.commit()
+            return cursor.lastrowid or 0
+
+
+async def list_rpc_keys() -> list[dict]:
+    """List all RPC API keys (metadata only; no plaintext keys)."""
+    if _use_pg:
+        return await _pg_fetch(
+            "SELECT id, label, created_at, active FROM rpc_keys ORDER BY id DESC"
+        )
+    else:
+        import aiosqlite
+        async with aiosqlite.connect(config.DB_PATH) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute(
+                "SELECT id, label, created_at, active FROM rpc_keys ORDER BY id DESC"
+            )
+            rows = await cursor.fetchall()
+            return [dict(r) for r in rows]
+
+
+async def get_active_rpc_key_hashes() -> set[str]:
+    """Return the set of hashes for all active RPC API keys."""
+    if _use_pg:
+        rows = await _pg_fetch("SELECT key_hash FROM rpc_keys WHERE active = 1")
+        return {r["key_hash"] for r in rows}
+    else:
+        import aiosqlite
+        async with aiosqlite.connect(config.DB_PATH) as db:
+            cursor = await db.execute("SELECT key_hash FROM rpc_keys WHERE active = 1")
+            rows = await cursor.fetchall()
+            return {row[0] for row in rows}
+
+
+async def revoke_rpc_key(key_id: int) -> bool:
+    """Revoke an RPC API key. Returns True if a row was updated."""
+    if _use_pg:
+        await _pg_execute("UPDATE rpc_keys SET active = 0 WHERE id = $1", key_id)
+        return True
+    else:
+        import aiosqlite
+        async with aiosqlite.connect(config.DB_PATH) as db:
+            cursor = await db.execute("UPDATE rpc_keys SET active = 0 WHERE id = ?", (key_id,))
+            await db.commit()
+            return cursor.rowcount > 0
 
 
 # -- Web View Functions --

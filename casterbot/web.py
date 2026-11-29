@@ -4696,6 +4696,7 @@ HTML_TEMPLATE = """
                 // If it's the admin tab, load finals team dropdowns
                 if (tab === 'admin') {
                     loadFinalsTeams();
+                    loadRpcKeys();
                 }
                 // If it's the bracket tab, load bracket data
                 if (tab === 'bracket') {
@@ -4881,6 +4882,87 @@ HTML_TEMPLATE = """
             }
             btn.disabled = false;
             btn.textContent = 'Update Sheets';
+        }
+        
+        async function loadRpcKeys() {
+            const listEl = document.getElementById('rpc-keys-list');
+            if (!listEl) return;
+            try {
+                const resp = await fetch('/api/admin/rpc-keys', {credentials: 'include'});
+                const data = await resp.json();
+                if (!data.success) { listEl.innerHTML = '<span class="error">Failed to load keys</span>'; return; }
+                if (!data.keys || !data.keys.length) {
+                    listEl.innerHTML = '<span style="color:#888">No generated keys yet. The env RPC_API_KEY still works.</span>';
+                    return;
+                }
+                let html = '<table style="width:100%;border-collapse:collapse;font-size:0.85em">';
+                html += '<tr style="color:var(--echo-text-dim);text-align:left"><th style="padding:4px 6px">Label</th><th style="padding:4px 6px">Created</th><th style="padding:4px 6px">Status</th><th style="padding:4px 6px"></th></tr>';
+                for (const k of data.keys) {
+                    const created = k.created_at ? new Date(k.created_at * 1000).toLocaleString() : '';
+                    const status = k.active ? '<span style="color:#00ff88">Active</span>' : '<span style="color:#ff6b6b">Revoked</span>';
+                    html += `<tr><td style="padding:4px 6px">${k.label || '(no label)'}</td><td style="padding:4px 6px">${created}</td><td style="padding:4px 6px">${status}</td>`;
+                    if (k.active) {
+                        html += `<td style="padding:4px 6px"><button class="admin-btn danger" style="padding:2px 8px;font-size:0.8em" onclick="adminRevokeRpcKey(${k.id})">Revoke</button></td>`;
+                    } else {
+                        html += '<td style="padding:4px 6px"></td>';
+                    }
+                    html += '</tr>';
+                }
+                html += '</table>';
+                listEl.innerHTML = html;
+            } catch(e) {
+                listEl.innerHTML = '<span class="error">Failed to load keys</span>';
+            }
+        }
+        
+        async function adminGenerateRpcKey(btn) {
+            const labelInput = document.getElementById('rpc-key-label');
+            const result = document.getElementById('result-rpc-key');
+            const label = labelInput ? labelInput.value.trim() : '';
+            btn.disabled = true;
+            btn.textContent = 'Generating...';
+            try {
+                const resp = await fetch('/api/admin/rpc-keys', {
+                    method: 'POST', credentials: 'include',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({label: label})
+                });
+                const data = await resp.json();
+                if (data.success) {
+                    result.innerHTML = '<div class="success">✓ Key generated. Copy it now — it will not be shown again.</div>' +
+                        `<div style="margin-top:6px"><code style="background:rgba(0,0,0,0.4);padding:6px 8px;border-radius:4px;word-break:break-all;display:inline-block">${data.key}</code></div>` +
+                        `<div style="margin-top:6px"><button class="admin-btn" onclick="navigator.clipboard.writeText('${data.key}')">Copy</button></div>`;
+                    showToast('RPC key generated', 'success');
+                    if (labelInput) labelInput.value = '';
+                    loadRpcKeys();
+                } else {
+                    result.innerHTML = '<span class="error">✗ ' + (data.error || 'Failed') + '</span>';
+                }
+            } catch(e) {
+                result.innerHTML = '<span class="error">✗ Request failed</span>';
+            }
+            btn.disabled = false;
+            btn.textContent = 'Generate Key';
+        }
+        
+        async function adminRevokeRpcKey(id) {
+            if (!confirm('Revoke this API key? Apps using it will lose access immediately.')) return;
+            try {
+                const resp = await fetch('/api/admin/rpc-keys/revoke', {
+                    method: 'POST', credentials: 'include',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({id: id})
+                });
+                const data = await resp.json();
+                if (data.success) {
+                    showToast('Key revoked', 'success');
+                    loadRpcKeys();
+                } else {
+                    showToast(data.error || 'Failed to revoke', 'error');
+                }
+            } catch(e) {
+                showToast('Failed to revoke', 'error');
+            }
         }
         
         async function adminRefreshMessages(btn) {
@@ -7887,6 +7969,28 @@ async def schedule_handler(request: web.Request) -> web.Response:
                 
                 <div class="admin-section">
                     <div class="admin-section-header">
+                        <h3>RPC API Keys</h3>
+                        <a class="admin-btn" style="text-decoration:none" href="/api/admin/rpc-guide">Download Integration Guide</a>
+                    </div>
+                    <div class="admin-row">
+                        <div class="admin-row-desc">Generate a separate API key for each app or person. Revoking one key doesn't affect the others.</div>
+                        <div class="admin-form">
+                            <div class="admin-input-group">
+                                <label>Key Label</label>
+                                <input type="text" class="admin-input" id="rpc-key-label" placeholder="e.g. TouchPortal, OBS, Website" style="width: 240px;">
+                            </div>
+                            <button class="admin-btn success" onclick="adminGenerateRpcKey(this)">Generate Key</button>
+                        </div>
+                        <div class="admin-result" id="result-rpc-key"></div>
+                    </div>
+                    <div class="admin-row">
+                        <div class="admin-row-desc">Existing keys:</div>
+                        <div id="rpc-keys-list" style="margin-top:8px"><div class="loading">Loading keys...</div></div>
+                    </div>
+                </div>
+                
+                <div class="admin-section">
+                    <div class="admin-section-header">
                         <h3>Match Sync</h3>
                     </div>
                     <div class="admin-row">
@@ -8905,12 +9009,39 @@ async def api_crew_members_handler(request: web.Request) -> web.Response:
     return web.json_response({"success": True, "members": crew_members})
 
 
+# In-memory cache of active RPC API key hashes (loaded from the DB at startup
+# and refreshed whenever an admin generates or revokes a key).
+_rpc_keys_cache: set[str] = set()
+
+
+def _hash_rpc_key(api_key: str) -> str:
+    """Return the SHA-256 hex digest of an API key."""
+    import hashlib
+    return hashlib.sha256(api_key.encode("utf-8")).hexdigest()
+
+
+async def _load_rpc_keys_cache() -> None:
+    """Load active RPC API key hashes from the database into memory."""
+    global _rpc_keys_cache
+    try:
+        _rpc_keys_cache = await db.get_active_rpc_key_hashes()
+    except Exception as exc:
+        log.warning(f"Could not load RPC API keys from database: {exc}")
+        _rpc_keys_cache = set()
+
+
 def _check_rpc_key(request: web.Request) -> bool:
-    """Check if request has valid RPC API key."""
-    if not config.RPC_API_KEY:
-        return False
+    """Check if the request carries a valid RPC API key.
+
+    Accepts the legacy env key (config.RPC_API_KEY) or any active key stored in
+    the database (admin-generated, revocable).
+    """
     api_key = request.headers.get("X-API-Key") or request.query.get("api_key")
-    return api_key == config.RPC_API_KEY
+    if not api_key:
+        return False
+    if config.RPC_API_KEY and secrets.compare_digest(api_key, config.RPC_API_KEY):
+        return True
+    return _hash_rpc_key(api_key) in _rpc_keys_cache
 
 
 def _log_rpc(action: str, status: str, *, match_id: str = "", detail: str = "", remote: str = "") -> None:
@@ -10280,6 +10411,88 @@ async def api_admin_sheets_handler(request: web.Request) -> web.Response:
             "message": f"Updated {result['updated']} sheet URLs; synced {count} matches",
             "sources": result["sources"],
         }
+    )
+
+
+async def api_admin_rpc_keys_list_handler(request: web.Request) -> web.Response:
+    """Admin API: List RPC API keys (metadata only)."""
+    session, error = await _check_admin(request)
+    if error:
+        return error
+
+    try:
+        keys = await db.list_rpc_keys()
+        return web.json_response({"success": True, "keys": keys})
+    except Exception as exc:
+        log.error(f"Failed to list RPC keys: {exc}")
+        return web.json_response({"success": False, "error": str(exc)}, status=500)
+
+
+async def api_admin_rpc_keys_generate_handler(request: web.Request) -> web.Response:
+    """Admin API: Generate a new RPC API key. The plaintext key is returned once."""
+    session, error = await _check_admin(request)
+    if error:
+        return error
+
+    try:
+        data = await request.json()
+    except Exception:
+        return web.json_response({"success": False, "error": "Invalid JSON"}, status=400)
+
+    label = str(data.get("label") or "").strip()[:80]
+    api_key = f"rpc_{secrets.token_urlsafe(24)}"
+    key_hash = _hash_rpc_key(api_key)
+    try:
+        key_id = await db.create_rpc_key(label, key_hash)
+        await _load_rpc_keys_cache()
+        return web.json_response({"success": True, "id": key_id, "label": label, "key": api_key})
+    except Exception as exc:
+        log.error(f"Failed to generate RPC key: {exc}")
+        return web.json_response({"success": False, "error": str(exc)}, status=500)
+
+
+async def api_admin_rpc_keys_revoke_handler(request: web.Request) -> web.Response:
+    """Admin API: Revoke an RPC API key."""
+    session, error = await _check_admin(request)
+    if error:
+        return error
+
+    try:
+        data = await request.json()
+    except Exception:
+        return web.json_response({"success": False, "error": "Invalid JSON"}, status=400)
+
+    try:
+        key_id = int(data.get("id"))
+    except (TypeError, ValueError):
+        return web.json_response({"success": False, "error": "Missing or invalid key id"}, status=400)
+
+    try:
+        await db.revoke_rpc_key(key_id)
+        await _load_rpc_keys_cache()
+        return web.json_response({"success": True, "message": "Key revoked"})
+    except Exception as exc:
+        log.error(f"Failed to revoke RPC key: {exc}")
+        return web.json_response({"success": False, "error": str(exc)}, status=500)
+
+
+async def api_admin_rpc_guide_handler(request: web.Request) -> web.Response:
+    """Admin API: Download the RPC integration guide."""
+    session, error = await _check_admin(request)
+    if error:
+        return error
+
+    from pathlib import Path
+    guide_path = Path(__file__).resolve().parent.parent / "INTEGRATION.md"
+    try:
+        content = guide_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        return web.json_response({"success": False, "error": f"Guide not found: {exc}"}, status=404)
+
+    return web.Response(
+        text=content,
+        content_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="CasterBot_RPC_Integration.md"'},
     )
 
 
@@ -13172,6 +13385,11 @@ def create_app(bot=None) -> web.Application:
     app.router.add_get("/api/admin/top-teams", api_admin_top_teams_handler)
     app.router.add_get("/api/admin/all-teams", api_admin_all_teams_handler)
     app.router.add_post("/api/admin/force-create-finals", api_admin_force_create_finals_handler)
+    # RPC API key management (admin only)
+    app.router.add_get("/api/admin/rpc-keys", api_admin_rpc_keys_list_handler)
+    app.router.add_post("/api/admin/rpc-keys", api_admin_rpc_keys_generate_handler)
+    app.router.add_post("/api/admin/rpc-keys/revoke", api_admin_rpc_keys_revoke_handler)
+    app.router.add_get("/api/admin/rpc-guide", api_admin_rpc_guide_handler)
     app.router.add_get("/api/bracket", api_bracket_get_handler)
     app.router.add_get("/api/bracket/export", api_bracket_export_handler)
     app.router.add_get("/bracket", public_bracket_handler)
@@ -13213,6 +13431,7 @@ async def start_web_server(bot=None, host: str = "0.0.0.0", port: int = 8080, ss
     import ssl as ssl_module
     
     app = create_app(bot)
+    await _load_rpc_keys_cache()
     runner = web.AppRunner(app)
     await runner.setup()
     
