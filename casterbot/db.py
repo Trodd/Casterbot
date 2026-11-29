@@ -284,6 +284,17 @@ async def _migrate_best_of_column() -> None:
         pass  # Column might already exist or table doesn't exist yet
 
 
+async def _migrate_rounds_column() -> None:
+    """Add rounds (JSON text) to bracket_slots (PostgreSQL only)."""
+    if not _use_pg:
+        return
+    try:
+        await _pg_execute("ALTER TABLE bracket_slots ADD COLUMN rounds TEXT")
+        log.info("Migrated bracket_slots.rounds column")
+    except Exception:
+        pass  # Column might already exist or table doesn't exist yet
+
+
 async def init_db() -> None:
     """Initialize the database (create tables, run migrations)."""
     global _pool
@@ -297,6 +308,7 @@ async def init_db() -> None:
         # Run migrations
         await _migrate_approved_by_column()
         await _migrate_best_of_column()
+        await _migrate_rounds_column()
         log.info("PostgreSQL database initialized")
     else:
         import aiosqlite
@@ -326,6 +338,8 @@ async def init_db() -> None:
             bracket_columns = [row[1] for row in await cursor.fetchall()]
             if "best_of" not in bracket_columns:
                 await db.execute("ALTER TABLE bracket_slots ADD COLUMN best_of INTEGER NOT NULL DEFAULT 3")
+            if "rounds" not in bracket_columns:
+                await db.execute("ALTER TABLE bracket_slots ADD COLUMN rounds TEXT")
             await db.commit()
         log.info("SQLite database initialized")
 
@@ -1377,11 +1391,12 @@ async def get_all_bracket_slots() -> dict[str, dict]:
 async def set_bracket_slot(slot: str, team_a: str | None, team_b: str | None,
                            winner: str | None = None, match_id: str | None = None,
                            best_of: int | None = None,
-                           score_a: int | None = None, score_b: int | None = None) -> None:
+                           score_a: int | None = None, score_b: int | None = None,
+                           rounds: str | None = None) -> None:
     """Set or update a bracket slot.
 
-    When best_of / score_a / score_b are not provided, their existing values are
-    preserved (or defaults are used for new slots).
+    When best_of / score_a / score_b / rounds are not provided, their existing
+    values are preserved (or defaults are used for new slots).
     """
     existing = await get_bracket_slot(slot)
 
@@ -1396,23 +1411,25 @@ async def set_bracket_slot(slot: str, team_a: str | None, team_b: str | None,
         score_a = int(existing.get("score_a") or 0) if existing else 0
     if score_b is None:
         score_b = int(existing.get("score_b") or 0) if existing else 0
+    if rounds is None:
+        rounds = (existing.get("rounds") if existing else None) or ""
 
     if _use_pg:
         await _pg_execute(
-            """INSERT INTO bracket_slots (slot, team_a, team_b, winner, match_id, best_of, score_a, score_b)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-               ON CONFLICT(slot) DO UPDATE SET team_a = $2, team_b = $3, winner = $4, match_id = $5, best_of = $6, score_a = $7, score_b = $8""",
-            slot, team_a, team_b, winner, match_id, best_of, score_a, score_b,
+            """INSERT INTO bracket_slots (slot, team_a, team_b, winner, match_id, best_of, score_a, score_b, rounds)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+               ON CONFLICT(slot) DO UPDATE SET team_a = $2, team_b = $3, winner = $4, match_id = $5, best_of = $6, score_a = $7, score_b = $8, rounds = $9""",
+            slot, team_a, team_b, winner, match_id, best_of, score_a, score_b, rounds,
         )
     else:
         import aiosqlite
         async with aiosqlite.connect(config.DB_PATH) as db:
             await db.execute(
-                """INSERT INTO bracket_slots (slot, team_a, team_b, winner, match_id, best_of, score_a, score_b)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                   ON CONFLICT(slot) DO UPDATE SET team_a = ?, team_b = ?, winner = ?, match_id = ?, best_of = ?, score_a = ?, score_b = ?""",
-                (slot, team_a, team_b, winner, match_id, best_of, score_a, score_b,
-                 team_a, team_b, winner, match_id, best_of, score_a, score_b)
+                """INSERT INTO bracket_slots (slot, team_a, team_b, winner, match_id, best_of, score_a, score_b, rounds)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(slot) DO UPDATE SET team_a = ?, team_b = ?, winner = ?, match_id = ?, best_of = ?, score_a = ?, score_b = ?, rounds = ?""",
+                (slot, team_a, team_b, winner, match_id, best_of, score_a, score_b, rounds,
+                 team_a, team_b, winner, match_id, best_of, score_a, score_b, rounds)
             )
             await db.commit()
 

@@ -5465,17 +5465,19 @@ HTML_TEMPLATE = """
             const camop1 = getHolder('camop', 1);
             const sideline1 = getHolder('sideline', 1);
             
+            const slotBest = d.best_of || (slot === 'FIFTH' ? 5 : 3);
             let html = '<div class="bracket-modal-overlay" id="bracket-slot-overlay" onclick="if(event.target===this)closeBracketEditor()">';
-            html += '<div class="bracket-modal" style="max-width:420px">';
-            html += `<h3>${meta.label}</h3>`;
+            html += '<div class="bracket-modal" style="width:min(720px,92vw);max-height:88vh;overflow-y:auto">';
+            html += `<h3 style="margin-bottom:2px">${escSvg(meta.label)}</h3>`;
+            html += `<div style="font-size:0.75em;color:var(--echo-text-dim);text-transform:uppercase;letter-spacing:1px;margin-bottom:14px">Best of ${slotBest}</div>`;
             
-            // Teams display
-            html += `<div style="margin-bottom:12px;padding:10px;background:rgba(0,0,0,0.3);border-radius:6px;text-align:center">`;
-            html += `<span style="color:var(--echo-text)">${d.team_a || 'TBD'}</span>`;
-            html += ` <span style="color:var(--echo-text-dim);font-size:0.8em">vs</span> `;
-            html += `<span style="color:var(--echo-text)">${d.team_b || 'TBD'}</span>`;
-            if (d.winner) html += `<div style="color:#00ff88;font-size:0.8em;margin-top:4px">Winner: ${d.winner}</div>`;
-            html += `</div>`;
+            // Teams header (match-detail style)
+            html += '<div style="display:flex;align-items:center;gap:12px;padding:16px 18px;background:rgba(0,0,0,0.3);border-radius:10px;margin-bottom:14px">';
+            html += `<div style="flex:1;text-align:center"><div style="font-size:1.15em;font-weight:600;color:var(--echo-text)">${escSvg(d.team_a || 'TBD')}</div></div>`;
+            html += '<div style="color:var(--echo-text-dim);font-weight:700;font-size:0.9em">VS</div>';
+            html += `<div style="flex:1;text-align:center"><div style="font-size:1.15em;font-weight:600;color:var(--echo-text)">${escSvg(d.team_b || 'TBD')}</div></div>`;
+            html += '</div>';
+            if (d.winner) html += `<div style="color:#00ff88;text-align:center;margin-bottom:10px">Winner: ${escSvg(d.winner)}</div>`;
             
             // Claim slots section
             html += '<div style="margin-bottom:12px"><label style="font-size:0.8em;color:var(--echo-orange);text-transform:uppercase;letter-spacing:1px;font-weight:600">Crew Claims</label></div>';
@@ -5572,10 +5574,26 @@ HTML_TEMPLATE = """
                 html += `<option value="3" ${curBest==3?'selected':''}>Best of 3</option>`;
                 html += `<option value="5" ${curBest==5?'selected':''}>Best of 5</option>`;
                 html += '</select></div>';
-                const curScoreA = (d.score_a === undefined || d.score_a === null) ? '' : d.score_a;
-                const curScoreB = (d.score_b === undefined || d.score_b === null) ? '' : d.score_b;
-                html += '<div class="admin-input-group"><label>Team A Score</label><input type="number" class="admin-input" id="be-score-a" min="0" step="1" value="' + curScoreA + '" placeholder="0"></div>';
-                html += '<div class="admin-input-group"><label>Team B Score</label><input type="number" class="admin-input" id="be-score-b" min="0" step="1" value="' + curScoreB + '" placeholder="0"></div>';
+                let roundsData = [];
+                if (typeof d.rounds === 'string' && d.rounds) {
+                    try { roundsData = JSON.parse(d.rounds) || []; } catch(e) { roundsData = []; }
+                } else if (Array.isArray(d.rounds)) {
+                    roundsData = d.rounds;
+                }
+                const bestOf = curBest;
+                let roundRows = '';
+                for (let r = 0; r < bestOf; r++) {
+                    const rd = roundsData[r] || {};
+                    const ra = (rd.a === undefined || rd.a === null) ? '' : rd.a;
+                    const rb = (rd.b === undefined || rd.b === null) ? '' : rd.b;
+                    roundRows += '<div class="round-score-row" style="display:flex;align-items:center;gap:8px;margin-bottom:6px">';
+                    roundRows += `<span style="width:64px;font-size:0.75em;color:var(--echo-text-dim)">Round ${r + 1}</span>`;
+                    roundRows += `<input type="number" class="admin-input round-a" min="0" step="1" value="${ra}" placeholder="0" style="width:80px">`;
+                    roundRows += '<span style="color:var(--echo-text-dim)">—</span>';
+                    roundRows += `<input type="number" class="admin-input round-b" min="0" step="1" value="${rb}" placeholder="0" style="width:80px">`;
+                    roundRows += '</div>';
+                }
+                html += '<div class="admin-input-group"><label>Series Scores (per round)</label><div id="be-rounds">' + roundRows + '</div><div id="be-series-total" style="margin-top:6px;font-weight:bold;color:#ffcc00">Series: 0 — 0</div></div>';
                 html += `<datalist id="be-team-list">${datalistOpts}</datalist>`;
                 html += `<div class="admin-input-group"><label>Team A</label><input class="admin-select" id="be-team-a" list="be-team-list" value="${d.team_a||''}" placeholder="Type to search teams..." autocomplete="off"></div>`;
                 html += `<div class="admin-input-group"><label>Team B</label><input class="admin-select" id="be-team-b" list="be-team-list" value="${d.team_b||''}" placeholder="Type to search teams..." autocomplete="off"></div>`;
@@ -5603,6 +5621,10 @@ HTML_TEMPLATE = """
                 document.getElementById('be-team-b').oninput = updateWinnerDropdown;
                 document.getElementById('be-team-a').onchange = updateWinnerDropdown;
                 document.getElementById('be-team-b').onchange = updateWinnerDropdown;
+                document.querySelectorAll('#be-rounds .round-a, #be-rounds .round-b').forEach(inp => {
+                    inp.addEventListener('input', updateSeriesTotal);
+                });
+                updateSeriesTotal();
             }
         }
         
@@ -5701,19 +5723,36 @@ HTML_TEMPLATE = """
             if (curWin === ta || curWin === tb) sel.value = curWin;
         }
         
+        function updateSeriesTotal() {
+            let aWins = 0, bWins = 0;
+            document.querySelectorAll('#be-rounds .round-score-row').forEach(row => {
+                const a = parseInt(row.querySelector('.round-a').value) || 0;
+                const b = parseInt(row.querySelector('.round-b').value) || 0;
+                if (a > b) aWins++;
+                else if (b > a) bWins++;
+            });
+            const el = document.getElementById('be-series-total');
+            if (el) el.textContent = `Series: ${aWins} — ${bWins}`;
+        }
+        
         async function saveBracketSlot(slot) {
-            const scoreAEl = document.getElementById('be-score-a');
-            const scoreBEl = document.getElementById('be-score-b');
-            const scoreA = scoreAEl && scoreAEl.value !== '' ? parseInt(scoreAEl.value) : null;
-            const scoreB = scoreBEl && scoreBEl.value !== '' ? parseInt(scoreBEl.value) : null;
+            const rounds = [];
+            document.querySelectorAll('#be-rounds .round-score-row').forEach(row => {
+                const aEl = row.querySelector('.round-a');
+                const bEl = row.querySelector('.round-b');
+                const a = aEl && aEl.value !== '' ? parseInt(aEl.value) : null;
+                const b = bEl && bEl.value !== '' ? parseInt(bEl.value) : null;
+                if (a !== null || b !== null) {
+                    rounds.push({a: a || 0, b: b || 0});
+                }
+            });
             const data = {
                 slot: slot,
                 team_a: document.getElementById('be-team-a').value || null,
                 team_b: document.getElementById('be-team-b').value || null,
                 winner: document.getElementById('be-winner').value || null,
                 best_of: parseInt(document.getElementById('be-best-of').value),
-                score_a: scoreA,
-                score_b: scoreB,
+                rounds: rounds,
             };
             try {
                 const resp = await fetch('/api/bracket/update', {
@@ -11121,26 +11160,49 @@ async def api_bracket_update_handler(request: web.Request) -> web.Response:
         if best_of not in (3, 5):
             return web.json_response({"success": False, "error": "best_of must be 3 or 5"}, status=400)
 
-    score_a = data.get("score_a")
-    score_b = data.get("score_b")
-    if score_a not in (None, ""):
-        try:
-            score_a = int(score_a)
-        except (TypeError, ValueError):
-            return web.json_response({"success": False, "error": "score_a must be a number"}, status=400)
-        if score_a < 0:
-            return web.json_response({"success": False, "error": "score_a cannot be negative"}, status=400)
+    # Per-round series scores (each round = one game/map). When provided, the
+    # series total (score_a / score_b) is derived from the rounds.
+    rounds = data.get("rounds")
+    rounds_json: str | None = None
+    if rounds is not None:
+        if not isinstance(rounds, list):
+            return web.json_response({"success": False, "error": "rounds must be a list"}, status=400)
+        parsed_rounds: list[dict] = []
+        for idx, rd in enumerate(rounds):
+            if not isinstance(rd, dict):
+                return web.json_response({"success": False, "error": "each round must be an object"}, status=400)
+            try:
+                ra = int(rd.get("a", 0))
+                rb = int(rd.get("b", 0))
+            except (TypeError, ValueError):
+                return web.json_response({"success": False, "error": f"round {idx + 1} scores must be numbers"}, status=400)
+            if ra < 0 or rb < 0:
+                return web.json_response({"success": False, "error": f"round {idx + 1} scores cannot be negative"}, status=400)
+            parsed_rounds.append({"a": ra, "b": rb})
+        score_a = sum(1 for rd in parsed_rounds if rd["a"] > rd["b"])
+        score_b = sum(1 for rd in parsed_rounds if rd["b"] > rd["a"])
+        rounds_json = json.dumps(parsed_rounds)
     else:
-        score_a = None
-    if score_b not in (None, ""):
-        try:
-            score_b = int(score_b)
-        except (TypeError, ValueError):
-            return web.json_response({"success": False, "error": "score_b must be a number"}, status=400)
-        if score_b < 0:
-            return web.json_response({"success": False, "error": "score_b cannot be negative"}, status=400)
-    else:
-        score_b = None
+        score_a = data.get("score_a")
+        score_b = data.get("score_b")
+        if score_a not in (None, ""):
+            try:
+                score_a = int(score_a)
+            except (TypeError, ValueError):
+                return web.json_response({"success": False, "error": "score_a must be a number"}, status=400)
+            if score_a < 0:
+                return web.json_response({"success": False, "error": "score_a cannot be negative"}, status=400)
+        else:
+            score_a = None
+        if score_b not in (None, ""):
+            try:
+                score_b = int(score_b)
+            except (TypeError, ValueError):
+                return web.json_response({"success": False, "error": "score_b must be a number"}, status=400)
+            if score_b < 0:
+                return web.json_response({"success": False, "error": "score_b cannot be negative"}, status=400)
+        else:
+            score_b = None
 
     # Grab existing slot data so we can close the channel when a winner is set
     existing_slot = await db.get_bracket_slot(slot)
@@ -11151,7 +11213,8 @@ async def api_bracket_update_handler(request: web.Request) -> web.Response:
         match_id = existing_match_id
 
     await db.set_bracket_slot(slot, team_a, team_b, winner, match_id,
-                              best_of=best_of, score_a=score_a, score_b=score_b)
+                              best_of=best_of, score_a=score_a, score_b=score_b,
+                              rounds=rounds_json)
 
     # WQF (initial seeding) slots don't auto-create matches;
     # admin must use the "Create WQF Matches" button after seeding.
