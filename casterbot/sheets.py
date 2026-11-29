@@ -13,6 +13,7 @@ from dateutil import parser as dateparser
 from dateutil import tz
 
 from . import config
+from . import sheet_sources as sources
 
 # === MAINTAINABILITY / AGENTS AUDIT ANNOTATIONS ===
 # AGENTS violation: uses `from __future__ import annotations` in an active module.
@@ -68,10 +69,14 @@ async def fetch_upcoming_matches() -> list[Match]:
     # Grace period: include matches that started recently (for Go Live / Ready buttons)
     grace_cutoff = now - timedelta(hours=config.MATCH_GRACE_HOURS)
 
+    url = sources.get_source_url("upcoming")
+    if not url:
+        return matches
+
     async with aiohttp.ClientSession() as session:
         try:
             async with session.get(
-                config.UPCOMING_MATCHES_CSV_URL,
+                url,
                 headers={"User-Agent": "CasterBot/1.0"},
                 timeout=aiohttp.ClientTimeout(total=30),
             ) as resp:
@@ -224,13 +229,14 @@ def rank_html(team_name: str) -> str:
 async def fetch_rankings() -> dict[str, str]:
     """Fetch team rankings from the published CSV and update the cache."""
     global _rankings, _ranked_teams_ordered
-    if not config.RANKINGS_CSV_URL:
+    url = sources.get_source_url("rankings")
+    if not url:
         return _rankings
 
     async with aiohttp.ClientSession() as session:
         try:
             async with session.get(
-                config.RANKINGS_CSV_URL,
+                url,
                 headers={"User-Agent": "CasterBot/1.0"},
                 timeout=aiohttp.ClientTimeout(total=30),
             ) as resp:
@@ -318,13 +324,14 @@ def get_roster_count(team_name: str) -> int:
 async def fetch_rosters() -> dict[str, dict]:
     """Fetch team rosters from the published roster CSV and update the cache."""
     global _rosters
-    if not config.ROSTERS_CSV_URL:
+    url = sources.get_source_url("rosters")
+    if not url:
         return _rosters
 
     async with aiohttp.ClientSession() as session:
         try:
             async with session.get(
-                config.ROSTERS_CSV_URL,
+                url,
                 headers={"User-Agent": "CasterBot/1.0"},
                 timeout=aiohttp.ClientTimeout(total=30),
             ) as resp:
@@ -446,13 +453,14 @@ def get_cooldown_names() -> set[str]:
 async def fetch_cooldowns() -> set[str]:
     """Fetch the cooldown list from the published CSV and update the cache."""
     global _cooldowns, _cooldown_ids
-    if not config.COOLDOWN_CSV_URL:
+    url = sources.get_source_url("cooldowns")
+    if not url:
         return _cooldowns
 
     async with aiohttp.ClientSession() as session:
         try:
             async with session.get(
-                config.COOLDOWN_CSV_URL,
+                url,
                 headers={"User-Agent": "CasterBot/1.0"},
                 timeout=aiohttp.ClientTimeout(total=30),
             ) as resp:
@@ -529,13 +537,14 @@ def get_all_team_roles() -> dict[str, list[dict]]:
 async def fetch_team_roles() -> dict[str, list[dict]]:
     """Fetch the team roles sheet (long format) and update the cache."""
     global _team_roles
-    if not config.TEAM_ROLES_CSV_URL:
+    url = sources.get_source_url("team_roles")
+    if not url:
         return _team_roles
 
     async with aiohttp.ClientSession() as session:
         try:
             async with session.get(
-                config.TEAM_ROLES_CSV_URL,
+                url,
                 headers={"User-Agent": "CasterBot/1.0"},
                 timeout=aiohttp.ClientTimeout(total=30),
             ) as resp:
@@ -562,48 +571,71 @@ async def fetch_team_roles() -> dict[str, list[dict]]:
 
     header = [c.strip().lower() for c in rows[header_idx]]
 
-    def col(name: str) -> int:
-        for i, h in enumerate(header):
-            if name in h:
-                return i
-        return -1
+    # The sheet can contain several side-by-side tables, each starting with a
+    # "team name" column. Split them into groups so the Captain/Co-Captain
+    # flags are always read from the same table as the player name.
+    groups: list[dict[str, int]] = []
+    i = 0
+    while i < len(header):
+        if header[i] == "team name":
+            start = i
+            j = start + 1
+            while j < len(header) and header[j] != "team name":
+                j += 1
+            group: dict[str, int] = {
+                "team": start,
+                "player": -1,
+                "captain": -1,
+                "cocaptain": -1,
+                "region": -1,
+            }
+            for k in range(start, j):
+                h = header[k]
+                if h == "player name":
+                    group["player"] = k
+                elif h == "captain":
+                    group["captain"] = k
+                elif h in ("co-captain", "co captain", "cocaptain", "co_captain"):
+                    group["cocaptain"] = k
+                elif h == "region":
+                    group["region"] = k
+            if group["player"] != -1:
+                groups.append(group)
+            i = j
+        else:
+            i += 1
 
-    team_col = col("team")
-    player_col = col("player")
-    if team_col == -1 or player_col == -1:
+    if not groups:
         log.warning(f"Team roles CSV missing Team/Player columns (found: {header})")
         return _team_roles
 
-    # Captain and Co-Captain are Yes/No flags. Match exact headers first so
-    # "co-captain" isn't picked up by a loose "captain" search.
-    captain_col = -1
-    cocaptain_col = -1
-    for i, h in enumerate(header):
-        if h == "captain":
-            captain_col = i
-        elif h in ("co-captain", "co captain", "cocaptain", "co_captain"):
-            cocaptain_col = i
-    if captain_col == -1:
-        for i, h in enumerate(header):
-            if "captain" in h and "co" not in h:
-                captain_col = i
-                break
-
-    region_col = col("region")
+    def _flag(row: list[str], col: int) -> bool:
+        return col >= 0 and col < len(row) and row[col].strip().lower() in ("yes", "y", "true", "1")
 
     new_roles: dict[str, list[dict]] = {}
+    seen: set[tuple[str, str]] = set()
     for row in rows[header_idx + 1 :]:
-        if len(row) <= max(team_col, player_col):
-            continue
-        team = row[team_col].strip()
-        player = row[player_col].strip()
-        if not team or not player:
-            continue
-        is_captain = captain_col >= 0 and captain_col < len(row) and row[captain_col].strip().lower() in ("yes", "y", "true", "1")
-        is_cocaptain = cocaptain_col >= 0 and cocaptain_col < len(row) and row[cocaptain_col].strip().lower() in ("yes", "y", "true", "1")
-        role = "Captain" if is_captain else ("Co-Captain" if is_cocaptain else "Player")
-        region = row[region_col].strip() if region_col >= 0 and region_col < len(row) else ""
-        new_roles.setdefault(team.lower(), []).append({"name": player, "role": role, "region": region})
+        for group in groups:
+            player_col = group["player"]
+            if len(row) <= player_col:
+                continue
+            team = row[group["team"]].strip()
+            player = row[player_col].strip()
+            if not team or not player:
+                continue
+            is_captain = _flag(row, group["captain"])
+            is_cocaptain = _flag(row, group["cocaptain"])
+            role = "Captain" if is_captain else ("Co-Captain" if is_cocaptain else "Player")
+            region_col = group["region"]
+            region = row[region_col].strip() if region_col >= 0 and region_col < len(row) else ""
+
+            # The same team/player can appear in more than one side-by-side
+            # table; keep the first occurrence.
+            key = (team.lower(), player.lower())
+            if key in seen:
+                continue
+            seen.add(key)
+            new_roles.setdefault(team.lower(), []).append({"name": player, "role": role, "region": region})
 
     # Guard: don't wipe a larger cache with a tiny result (likely fetch failure)
     if len(new_roles) < 5 and len(_team_roles) > len(new_roles):
@@ -637,13 +669,14 @@ def get_known_player_ids() -> set[int]:
 async def fetch_player_history() -> dict[str, int]:
     """Fetch the player name history sheet and update the cache."""
     global _player_history, _player_ids
-    if not config.PLAYER_HISTORY_CSV_URL:
+    url = sources.get_source_url("player_history")
+    if not url:
         return _player_history
 
     async with aiohttp.ClientSession() as session:
         try:
             async with session.get(
-                config.PLAYER_HISTORY_CSV_URL,
+                url,
                 headers={"User-Agent": "CasterBot/1.0"},
                 timeout=aiohttp.ClientTimeout(total=30),
             ) as resp:

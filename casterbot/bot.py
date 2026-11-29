@@ -11,7 +11,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from . import config, db, sheets
+from . import config, db, sheets, sheet_sources
 from .views import ClaimView, CloseChannelView
 
 # === MAINTAINABILITY / AGENTS AUDIT ANNOTATIONS ===
@@ -88,6 +88,9 @@ class CasterBot(commands.Bot):
     async def setup_hook(self) -> None:
         await db.init_db()
         log.info("Database initialized")
+
+        # Load any admin-saved sheet URLs from the database
+        await sheet_sources.ensure_loaded()
 
         # Eagerly preload rankings and rosters so the web UI has team data immediately
         try:
@@ -229,6 +232,7 @@ async def sync_matches(bot: CasterBot) -> int:
     import time
     
     log.debug("Syncing matches from sheet...")
+    await sheet_sources.ensure_loaded()
     matches = await sheets.fetch_upcoming_matches()
     log.debug(f"Fetched {len(matches)} upcoming matches")
 

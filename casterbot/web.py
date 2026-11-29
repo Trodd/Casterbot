@@ -14,7 +14,7 @@ import discord
 from aiohttp import web
 from dateutil import tz as dateutil_tz
 
-from . import config, db, sheets
+from . import config, db, sheets, sheet_sources
 
 # === MAINTAINABILITY / AGENTS AUDIT ANNOTATIONS ===
 # AGENTS violation: uses `from __future__ import annotations` in an active module.
@@ -4842,6 +4842,47 @@ HTML_TEMPLATE = """
             btn.textContent = 'Sync Now';
         }
         
+        async function adminUpdateSheets(btn) {
+            const urlInput = document.getElementById('sheet-master-url');
+            const url = urlInput ? urlInput.value.trim() : '';
+            const result = document.getElementById('result-sheets');
+            if (!url) {
+                if (result) result.innerHTML = '<span class="error">✗ Paste a Google Sheets link first</span>';
+                return;
+            }
+            btn.disabled = true;
+            btn.textContent = 'Updating...';
+            if (result) result.innerHTML = '<span class="loading">Rebuilding sheet URLs...</span>';
+            try {
+                const resp = await fetch('/api/admin/sheets', {
+                    method: 'POST',
+                    credentials: 'include',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({url: url})
+                });
+                const data = await resp.json();
+                if (data.success) {
+                    let html = '<span class="success">✓ ' + data.message + '</span>';
+                    if (data.sources) {
+                        html += '<ul style="margin:8px 0 0 18px;font-size:0.85em;text-align:left">';
+                        for (const s of data.sources) {
+                            html += '<li>' + (s.ok ? '✓' : '✗') + ' ' + s.label + (s.gid ? ' (gid ' + s.gid + ')' : '') + (s.error ? ' — ' + s.error : '') + '</li>';
+                        }
+                        html += '</ul>';
+                    }
+                    result.innerHTML = html;
+                    showToast('Sheets updated', 'success');
+                } else {
+                    result.innerHTML = '<span class="error">✗ ' + (data.error || 'Failed') + '</span>';
+                    showToast(data.error || 'Failed', 'error');
+                }
+            } catch(e) {
+                if (result) result.innerHTML = '<span class="error">✗ Request failed</span>';
+            }
+            btn.disabled = false;
+            btn.textContent = 'Update Sheets';
+        }
+        
         async function adminRefreshMessages(btn) {
             btn.disabled = true;
             btn.textContent = 'Refreshing...';
@@ -7215,6 +7256,7 @@ async def schedule_handler(request: web.Request) -> web.Response:
     season = await db.get_setting("season")
     week = await db.get_setting("week")
     bracket_title = await db.get_setting("bracket_title") or "Finals Bracket"
+    sheet_master_url = sheet_sources.get_master_url_sync()
     
     if season or week:
         season_part = f'<span class="season-num">SEASON {season}</span>' if season else ''
@@ -7768,6 +7810,23 @@ async def schedule_handler(request: web.Request) -> web.Response:
             <div id="tab-admin" class="tab-content {admin_content_active}">
                 <div class="admin-warning">
                     <strong>Admin Panel</strong> — Execute administrative commands directly from this interface.
+                </div>
+                
+                <div class="admin-section">
+                    <div class="admin-section-header">
+                        <h3>Google Sheets</h3>
+                    </div>
+                    <div class="admin-row">
+                        <div class="admin-row-desc">Paste your <strong>Published to web</strong> link (the <code>.../pubhtml</code> URL) and every sheet tab URL will be rebuilt automatically. No need to copy individual CSV links.</div>
+                        <div class="admin-form">
+                            <div class="admin-input-group">
+                                <label>Published Sheet Link</label>
+                                <input type="text" class="admin-input" id="sheet-master-url" placeholder="https://docs.google.com/spreadsheets/d/e/2PACX-.../pubhtml" value="{sheet_master_url}" style="width: 100%; max-width: 520px;">
+                            </div>
+                            <button class="admin-btn primary" onclick="adminUpdateSheets(this)">Update Sheets</button>
+                        </div>
+                        <div class="admin-result" id="result-sheets"></div>
+                    </div>
                 </div>
                 
                 <div class="admin-section">
@@ -10118,6 +10177,54 @@ async def api_admin_sync_handler(request: web.Request) -> web.Response:
     except Exception as e:
         log.error(f"Admin sync failed: {e}")
         return web.json_response({"success": False, "error": str(e)}, status=500)
+
+
+async def api_admin_sheets_handler(request: web.Request) -> web.Response:
+    """Admin API: Rebuild all sheet CSV URLs from a single master link."""
+    session, error = await _check_admin(request)
+    if error:
+        return error
+
+    try:
+        data = await request.json()
+    except Exception:
+        return web.json_response({"success": False, "error": "Invalid JSON body"}, status=400)
+
+    master_url = str(data.get("url") or "").strip()
+    if not master_url:
+        return web.json_response({"success": False, "error": "No Google Sheets link provided"}, status=400)
+
+    try:
+        result = await sheet_sources.apply_master_url(master_url)
+    except ValueError as exc:
+        return web.json_response({"success": False, "error": str(exc)}, status=400)
+    except Exception as exc:
+        log.error(f"Admin sheets update failed: {exc}")
+        return web.json_response({"success": False, "error": str(exc)}, status=500)
+
+    # Re-sync all caches so the new URLs take effect immediately
+    bot = request.app.get("bot")
+    try:
+        from . import bot as bot_module
+        count = await bot_module.sync_matches(bot)
+    except Exception as exc:
+        log.error(f"Admin sheets resync failed: {exc}")
+        return web.json_response(
+            {
+                "success": False,
+                "error": f"URLs saved but resync failed: {exc}",
+                "sources": result["sources"],
+            },
+            status=500,
+        )
+
+    return web.json_response(
+        {
+            "success": True,
+            "message": f"Updated {result['updated']} sheet URLs; synced {count} matches",
+            "sources": result["sources"],
+        }
+    )
 
 
 async def api_admin_refresh_handler(request: web.Request) -> web.Response:
@@ -12875,6 +12982,7 @@ def create_app(bot=None) -> web.Application:
     # Admin API routes
     app.router.add_post("/api/admin/sync", api_admin_sync_handler)
     app.router.add_post("/api/admin/refresh", api_admin_refresh_handler)
+    app.router.add_post("/api/admin/sheets", api_admin_sheets_handler)
     app.router.add_post("/api/admin/force-channel", api_admin_force_channel_handler)
     app.router.add_post("/api/admin/set-week", api_admin_set_week_handler)
     app.router.add_post("/api/admin/set-bracket-title", api_admin_set_bracket_title_handler)
