@@ -5390,6 +5390,13 @@ HTML_TEMPLATE = """
                 const bIcon = winner === teamB && winner ? '✓ ' : winner && winner !== teamB && d.team_b ? '✗ ' : '';
                 svg += `<text x="${pos.x + 8}" y="${pos.y + 47}" fill="${bColor}" font-size="11" font-weight="${bWeight}" font-family="sans-serif">${bIcon}${escSvg(truncName(teamB, 14))}</text>`;
                 
+                // Score display (only when a score has been entered)
+                const scoreA = d.score_a;
+                const scoreB = d.score_b;
+                if ((scoreA !== undefined && scoreA !== null && Number(scoreA) > 0) || (scoreB !== undefined && scoreB !== null && Number(scoreB) > 0)) {
+                    svg += `<text x="${pos.x + mw / 2}" y="${pos.y + mh - 6}" text-anchor="middle" fill="#ffcc00" font-size="10" font-family="Orbitron,sans-serif" font-weight="bold">${scoreA || 0} — ${scoreB || 0}</text>`;
+                }
+                
                 // Match/crew indicators (above the box)
                 const slotClaims = (_bracketClaims[slotName] || []);
                 const crewCount = slotClaims.length;
@@ -5565,6 +5572,10 @@ HTML_TEMPLATE = """
                 html += `<option value="3" ${curBest==3?'selected':''}>Best of 3</option>`;
                 html += `<option value="5" ${curBest==5?'selected':''}>Best of 5</option>`;
                 html += '</select></div>';
+                const curScoreA = (d.score_a === undefined || d.score_a === null) ? '' : d.score_a;
+                const curScoreB = (d.score_b === undefined || d.score_b === null) ? '' : d.score_b;
+                html += '<div class="admin-input-group"><label>Team A Score</label><input type="number" class="admin-input" id="be-score-a" min="0" step="1" value="' + curScoreA + '" placeholder="0"></div>';
+                html += '<div class="admin-input-group"><label>Team B Score</label><input type="number" class="admin-input" id="be-score-b" min="0" step="1" value="' + curScoreB + '" placeholder="0"></div>';
                 html += `<datalist id="be-team-list">${datalistOpts}</datalist>`;
                 html += `<div class="admin-input-group"><label>Team A</label><input class="admin-select" id="be-team-a" list="be-team-list" value="${d.team_a||''}" placeholder="Type to search teams..." autocomplete="off"></div>`;
                 html += `<div class="admin-input-group"><label>Team B</label><input class="admin-select" id="be-team-b" list="be-team-list" value="${d.team_b||''}" placeholder="Type to search teams..." autocomplete="off"></div>`;
@@ -5691,12 +5702,18 @@ HTML_TEMPLATE = """
         }
         
         async function saveBracketSlot(slot) {
+            const scoreAEl = document.getElementById('be-score-a');
+            const scoreBEl = document.getElementById('be-score-b');
+            const scoreA = scoreAEl && scoreAEl.value !== '' ? parseInt(scoreAEl.value) : null;
+            const scoreB = scoreBEl && scoreBEl.value !== '' ? parseInt(scoreBEl.value) : null;
             const data = {
                 slot: slot,
                 team_a: document.getElementById('be-team-a').value || null,
                 team_b: document.getElementById('be-team-b').value || null,
                 winner: document.getElementById('be-winner').value || null,
                 best_of: parseInt(document.getElementById('be-best-of').value),
+                score_a: scoreA,
+                score_b: scoreB,
             };
             try {
                 const resp = await fetch('/api/bracket/update', {
@@ -7780,7 +7797,7 @@ async def schedule_handler(request: web.Request) -> web.Response:
     bracket_content_active = "active" if active_tab == "bracket" else ""
     bracket_admin_bar = ''
     if is_admin:
-        bracket_admin_bar = '<div class="bracket-admin-bar"><button class="admin-btn" style="background:#00ff88;color:#000" onclick="createWQFMatches()">Create WQF Matches</button><button class="admin-btn danger" onclick="resetBracket()">Reset Bracket</button></div>'
+        bracket_admin_bar = '<div class="bracket-admin-bar"><button class="admin-btn" style="background:#00ff88;color:#000" onclick="createWQFMatches()">Create WQF Matches</button><a class="admin-btn" style="text-decoration:none" href="/api/bracket/export?format=csv">Download Results (CSV)</a><a class="admin-btn" style="text-decoration:none" href="/api/bracket/export?format=json">Download Results (JSON)</a><button class="admin-btn danger" onclick="resetBracket()">Reset Bracket</button></div>'
     bracket_tab_btn = f'<button class="tab-btn {bracket_active}" onclick="switchTab(\'bracket\')">{bracket_title}</button>'
     bracket_tab_content = f'''
         <div id="tab-bracket" class="tab-content {bracket_content_active}">
@@ -10940,6 +10957,81 @@ _BRACKET_SLOT_LABELS: dict[str, str] = {
     "FIFTH": "5th Place",
 }
 
+_BRACKET_EXPORT_ORDER: tuple[str, ...] = (
+    "WQF1", "WQF2", "WQF3", "WQF4",
+    "WSF1", "WSF2", "WF",
+    "LR1_1", "LR1_2", "LR2_1", "LR2_2", "LSF", "LF",
+    "GF", "GFR", "FIFTH",
+)
+
+_BRACKET_ROUND_LABELS: dict[str, str] = {
+    "WQF1": "Winners Quarterfinal", "WQF2": "Winners Quarterfinal",
+    "WQF3": "Winners Quarterfinal", "WQF4": "Winners Quarterfinal",
+    "WSF1": "Winners Semifinal", "WSF2": "Winners Semifinal",
+    "WF": "Winners Final",
+    "LR1_1": "Losers Round 1", "LR1_2": "Losers Round 1",
+    "LR2_1": "Losers Round 2", "LR2_2": "Losers Round 2",
+    "LSF": "Losers Semifinal", "LF": "Losers Final",
+    "GF": "Grand Final", "GFR": "Grand Final Reset",
+    "FIFTH": "5th Place",
+}
+
+
+async def api_bracket_export_handler(request: web.Request) -> web.Response:
+    """Admin API: Download bracket results as CSV or JSON."""
+    session, error = await _check_admin(request)
+    if error:
+        return error
+
+    fmt = (request.query.get("format") or "csv").strip().lower()
+    if fmt not in ("csv", "json"):
+        return web.json_response({"success": False, "error": "format must be csv or json"}, status=400)
+
+    slots = await db.get_all_bracket_slots()
+    claims = await db.get_all_bracket_claims()
+
+    ordered = [s for s in _BRACKET_EXPORT_ORDER if s in slots]
+    for slot_name in slots:
+        if slot_name not in ordered:
+            ordered.append(slot_name)
+
+    if fmt == "json":
+        import json as json_mod
+        payload = {
+            "exported_at": datetime.now().isoformat(timespec="seconds"),
+            "slots": {s: slots[s] for s in ordered},
+            "claims": claims,
+        }
+        body = json_mod.dumps(payload, indent=2)
+        return web.Response(
+            text=body,
+            content_type="application/json",
+            headers={"Content-Disposition": 'attachment; filename="bracket_results.json"'},
+        )
+
+    import csv as csv_mod
+    buf = io.StringIO()
+    writer = csv_mod.writer(buf)
+    writer.writerow(["Slot", "Round", "Label", "Team A", "Score A", "Team B", "Score B", "Winner", "Best Of"])
+    for slot_name in ordered:
+        d = slots[slot_name]
+        writer.writerow([
+            slot_name,
+            _BRACKET_ROUND_LABELS.get(slot_name, ""),
+            _BRACKET_SLOT_LABELS.get(slot_name, slot_name),
+            d.get("team_a") or "",
+            d.get("score_a") if d.get("score_a") is not None else 0,
+            d.get("team_b") or "",
+            d.get("score_b") if d.get("score_b") is not None else 0,
+            d.get("winner") or "",
+            d.get("best_of") or "",
+        ])
+    return web.Response(
+        text=buf.getvalue(),
+        content_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="bracket_results.csv"'},
+    )
+
 
 async def _ensure_bracket_match(bot, slot: str) -> str | None:
     """If a bracket slot has both teams and no match yet, create the match + claim message.
@@ -11029,6 +11121,27 @@ async def api_bracket_update_handler(request: web.Request) -> web.Response:
         if best_of not in (3, 5):
             return web.json_response({"success": False, "error": "best_of must be 3 or 5"}, status=400)
 
+    score_a = data.get("score_a")
+    score_b = data.get("score_b")
+    if score_a not in (None, ""):
+        try:
+            score_a = int(score_a)
+        except (TypeError, ValueError):
+            return web.json_response({"success": False, "error": "score_a must be a number"}, status=400)
+        if score_a < 0:
+            return web.json_response({"success": False, "error": "score_a cannot be negative"}, status=400)
+    else:
+        score_a = None
+    if score_b not in (None, ""):
+        try:
+            score_b = int(score_b)
+        except (TypeError, ValueError):
+            return web.json_response({"success": False, "error": "score_b must be a number"}, status=400)
+        if score_b < 0:
+            return web.json_response({"success": False, "error": "score_b cannot be negative"}, status=400)
+    else:
+        score_b = None
+
     # Grab existing slot data so we can close the channel when a winner is set
     existing_slot = await db.get_bracket_slot(slot)
     existing_match_id = existing_slot.get("match_id") if existing_slot else None
@@ -11037,7 +11150,8 @@ async def api_bracket_update_handler(request: web.Request) -> web.Response:
     if not match_id and existing_match_id:
         match_id = existing_match_id
 
-    await db.set_bracket_slot(slot, team_a, team_b, winner, match_id, best_of=best_of)
+    await db.set_bracket_slot(slot, team_a, team_b, winner, match_id,
+                              best_of=best_of, score_a=score_a, score_b=score_b)
 
     # WQF (initial seeding) slots don't auto-create matches;
     # admin must use the "Create WQF Matches" button after seeding.
@@ -12996,6 +13110,7 @@ def create_app(bot=None) -> web.Application:
     app.router.add_get("/api/admin/all-teams", api_admin_all_teams_handler)
     app.router.add_post("/api/admin/force-create-finals", api_admin_force_create_finals_handler)
     app.router.add_get("/api/bracket", api_bracket_get_handler)
+    app.router.add_get("/api/bracket/export", api_bracket_export_handler)
     app.router.add_get("/bracket", public_bracket_handler)
     app.router.add_post("/api/bracket/update", api_bracket_update_handler)
     app.router.add_post("/api/bracket/create-initial-matches", api_bracket_create_initial_matches_handler)
