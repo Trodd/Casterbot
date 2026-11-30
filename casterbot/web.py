@@ -867,6 +867,31 @@ HTML_TEMPLATE = """
             letter-spacing: 1px;
             vertical-align: middle;
         }
+        .match-detail-player.suspended {
+            background: rgba(255, 165, 0, 0.12);
+            box-shadow: inset 3px 0 0 #ffa500;
+        }
+        .match-detail-player.banned {
+            background: rgba(230, 0, 0, 0.14);
+            box-shadow: inset 3px 0 0 #e60000;
+        }
+        .match-detail-player-action-badge {
+            display: inline-block;
+            margin-left: 6px;
+            padding: 1px 6px;
+            border-radius: 8px;
+            color: #fff;
+            font-size: 0.62em;
+            font-weight: 700;
+            letter-spacing: 1px;
+            vertical-align: middle;
+        }
+        .match-detail-player-action-badge.suspended {
+            background: #ffa500;
+        }
+        .match-detail-player-action-badge.banned {
+            background: #e60000;
+        }
         .match-detail-close {
             display: block;
             margin: 20px auto 0;
@@ -4314,16 +4339,19 @@ HTML_TEMPLATE = """
 
                 const renderRoster = (rosterArr) => {
                     if (!rosterArr || rosterArr.length === 0) return '<div class="match-detail-empty">No roster data available</div>';
-                    return '<ul class="match-detail-roster">' + rosterArr.map(p => `
-                        <li class="match-detail-player ${p.on_cooldown ? 'on-cooldown' : ''}">
+                    return '<ul class="match-detail-roster">' + rosterArr.map(p => {
+                        const actionClass = p.action_status === 'banned' ? 'banned' : (p.action_status === 'suspended' ? 'suspended' : '');
+                        const actionBadge = p.action_status ? `<span class="match-detail-player-action-badge ${p.action_status}">${p.action_status === 'banned' ? 'BANNED' : 'SUSPENDED'}</span>` : '';
+                        return `
+                        <li class="match-detail-player ${p.on_cooldown ? 'on-cooldown' : ''} ${actionClass}">
                             ${p.avatar_url ? `<img class="match-detail-player-avatar" src="${p.avatar_url}" alt="" loading="lazy">` : ''}
                             <div class="match-detail-player-info">
-                                <div class="match-detail-player-name">${p.display_name}${p.on_cooldown ? ' <span class="match-detail-player-cooldown-badge">COOLDOWN</span>' : ''}</div>
+                                <div class="match-detail-player-name">${p.display_name}${p.on_cooldown ? ' <span class="match-detail-player-cooldown-badge">COOLDOWN</span>' : ''}${actionBadge}</div>
                                 ${p.username ? `<div class="match-detail-player-username">@${p.username}</div>` : ''}
                             </div>
                             <span class="match-detail-player-role ${(p.role||'member').toLowerCase()}">${p.role || 'Member'}</span>
-                        </li>
-                    `).join('') + '</ul>';
+                        </li>`;
+                    }).join('') + '</ul>';
                 };
 
                 const logoUrl = logo || `/team-logo/${encodeURIComponent(teamName)}`;
@@ -4375,16 +4403,19 @@ HTML_TEMPLATE = """
                 const m = data.match;
                 const renderRoster = (roster) => {
                     if (!roster || roster.length === 0) return '<div class="match-detail-empty">No roster data available</div>';
-                    return '<ul class="match-detail-roster">' + roster.map(p => `
-                        <li class="match-detail-player ${p.on_cooldown ? 'on-cooldown' : ''}">
+                    return '<ul class="match-detail-roster">' + roster.map(p => {
+                        const actionClass = p.action_status === 'banned' ? 'banned' : (p.action_status === 'suspended' ? 'suspended' : '');
+                        const actionBadge = p.action_status ? `<span class="match-detail-player-action-badge ${p.action_status}">${p.action_status === 'banned' ? 'BANNED' : 'SUSPENDED'}</span>` : '';
+                        return `
+                        <li class="match-detail-player ${p.on_cooldown ? 'on-cooldown' : ''} ${actionClass}">
                             ${p.avatar_url ? `<img class="match-detail-player-avatar" src="${p.avatar_url}" alt="" loading="lazy">` : ''}
                             <div class="match-detail-player-info">
-                                <div class="match-detail-player-name">${p.display_name}${p.on_cooldown ? ' <span class="match-detail-player-cooldown-badge">COOLDOWN</span>' : ''}</div>
+                                <div class="match-detail-player-name">${p.display_name}${p.on_cooldown ? ' <span class="match-detail-player-cooldown-badge">COOLDOWN</span>' : ''}${actionBadge}</div>
                                 ${p.username ? `<div class="match-detail-player-username">@${p.username}</div>` : ''}
                             </div>
                             <span class="match-detail-player-role ${p.role.toLowerCase()}">${p.role}</span>
-                        </li>
-                    `).join('') + '</ul>';
+                        </li>`;
+                    }).join('') + '</ul>';
                 };
 
                 const teamALogoUrl = m.team_a_logo || `/team-logo/${encodeURIComponent(m.team_a)}`;
@@ -9205,14 +9236,17 @@ async def _build_team_roster(guild, team_name: str) -> list:
                 member = member_lookup.get(player_name.lower())
             discord_id = member.id if member else resolved_id
             on_cooldown = sheets.is_on_cooldown(name=player_name, discord_id=discord_id)
+            action_status = sheets.get_player_action(name=player_name, discord_id=discord_id)
             if member:
                 on_cooldown = on_cooldown or sheets.is_on_cooldown(name=member.display_name, discord_id=member.id) or sheets.is_on_cooldown(name=member.name, discord_id=member.id)
+                action_status = action_status or sheets.get_player_action(name=member.display_name, discord_id=member.id) or sheets.get_player_action(name=member.name, discord_id=member.id)
             roster.append({
                 "user_id": str(member.id) if member else (str(resolved_id) if resolved_id is not None else ""),
                 "username": member.name if member else "",
                 "display_name": member.display_name if member else player_name,
                 "role": player.get("role", "Player"),
                 "on_cooldown": on_cooldown,
+                "action_status": action_status,
             })
         role_order = {"Captain": 0, "Co-Captain": 1, "Player": 2}
         roster.sort(key=lambda m: (role_order.get(m["role"], 3), m["display_name"].lower()))
@@ -9235,6 +9269,7 @@ async def _build_team_roster(guild, team_name: str) -> list:
                 "display_name": member.display_name,
                 "role": "Captain" if is_captain else "Member",
                 "on_cooldown": sheets.is_on_cooldown(name=member.display_name, discord_id=member.id) or sheets.is_on_cooldown(name=member.name, discord_id=member.id),
+                "action_status": sheets.get_player_action(name=member.display_name, discord_id=member.id) or sheets.get_player_action(name=member.name, discord_id=member.id),
             })
         roster.sort(key=lambda m: (0 if m["role"] == "Captain" else 1, m["display_name"].lower()))
 
@@ -9728,37 +9763,6 @@ async def rpc_get_match_handler(request: web.Request) -> web.Response:
     bot = request.app.get("bot")
     guild = bot.get_guild(config.GUILD_ID) if bot else None
     
-    # Helper to get team members from role
-    def get_team_members(team_name: str) -> list:
-        if not guild or not team_name:
-            return []
-        
-        team_name_lower = team_name.lower()
-        team_role = None
-        
-        for role in guild.roles:
-            if role.name.lower().startswith("team:"):
-                role_team_name = role.name[5:].strip().lower()
-                if role_team_name == team_name_lower:
-                    team_role = role
-                    break
-        
-        if not team_role:
-            return []
-        
-        members = []
-        for member in team_role.members:
-            if member.bot:
-                continue
-            members.append({
-                "user_id": str(member.id),
-                "username": member.name,
-                "display_name": member.display_name,
-            })
-        
-        members.sort(key=lambda m: m["display_name"].lower())
-        return members
-    
     # Accept ID from query param or path
     match_id_param = request.query.get("id") or request.query.get("match_id")
     if not match_id_param:
@@ -9837,8 +9841,8 @@ async def rpc_get_match_handler(request: web.Request) -> web.Response:
         "team_b_rank": sheets.get_team_rank(match["team_b"]) or None,
         "team_a_logo": team_a_logo,
         "team_b_logo": team_b_logo,
-        "team_a_roster": get_team_members(match["team_a"]),
-        "team_b_roster": get_team_members(match["team_b"]),
+        "team_a_roster": await _build_team_roster(guild, match["team_a"]),
+        "team_b_roster": await _build_team_roster(guild, match["team_b"]),
         "match_date": match["match_date"],
         "match_time": match["match_time"],
         "match_timestamp": match.get("match_timestamp"),

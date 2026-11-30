@@ -31,6 +31,7 @@ SOURCES: tuple[SourceDef, ...] = (
     SourceDef("rankings", "Rankings", "RANKINGS_CSV_URL", 1604124065),
     SourceDef("rosters", "Rosters", "ROSTERS_CSV_URL", 2063296858),
     SourceDef("cooldowns", "Cooldowns", "COOLDOWN_CSV_URL", 1479764525),
+    SourceDef("actions", "Action List", "ACTION_LIST_CSV_URL", 644191212),
     SourceDef("team_roles", "Team Roles", "TEAM_ROLES_CSV_URL", 1965505041),
     SourceDef("player_history", "Player History", "PLAYER_HISTORY_CSV_URL", 1257783026),
 )
@@ -78,10 +79,10 @@ def get_source_url(key: str) -> str:
 def get_source_gid(key: str) -> int | None:
     """Return the gid for a source from its current URL, else the default."""
     gid = extract_gid(get_source_url(key))
-    if gid is not None:
+    if gid:
         return gid
     source = _BY_KEY.get(key)
-    return source.default_gid if source else None
+    return source.default_gid if source and source.default_gid else None
 
 
 def get_master_url_sync() -> str:

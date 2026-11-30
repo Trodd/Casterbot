@@ -520,6 +520,133 @@ async def fetch_cooldowns() -> set[str]:
     return _cooldowns
 
 
+# ---- Action list cache (suspensions / bans) ----
+_actions: dict[str, str] = {}  # normalized name -> "suspended" | "banned"
+_action_ids: dict[int, str] = {}  # resolved discord id -> status
+
+
+def get_player_action(name: str | None = None, discord_id: int | None = None) -> str:
+    """Return 'suspended', 'banned', or '' for a player."""
+    if discord_id is not None and discord_id in _action_ids:
+        return _action_ids[discord_id]
+    if name:
+        normalized = name.strip().lstrip("@").lower()
+        if normalized in _actions:
+            return _actions[normalized]
+        resolved = resolve_discord_id(normalized)
+        if resolved is not None and resolved in _action_ids:
+            return _action_ids[resolved]
+    return ""
+
+
+async def fetch_actions() -> dict[str, str]:
+    """Fetch the action list (suspensions/bans) from the published CSV and update the cache."""
+    global _actions, _action_ids
+    url = sources.get_source_url("actions")
+    if not url:
+        return _actions
+
+    async with aiohttp.ClientSession() as session:
+        try:
+            async with session.get(
+                url,
+                headers={"User-Agent": "CasterBot/1.0"},
+                timeout=aiohttp.ClientTimeout(total=30),
+            ) as resp:
+                if resp.status != 200:
+                    log.warning(f"Action list fetch failed with status {resp.status}")
+                    return _actions
+                text = await resp.text()
+        except Exception as e:
+            log.warning(f"Action list fetch failed: {e}")
+            return _actions
+
+    reader = csv.reader(io.StringIO(text))
+    rows = list(reader)
+    if not rows:
+        return _actions
+
+    # Find the header row (one that mentions players, status, or an action)
+    header_idx = 0
+    for i, row in enumerate(rows):
+        row_lower = [c.strip().lower() for c in row]
+        if any("player" in c or "suspension" in c or "ban" in c for c in row_lower):
+            header_idx = i
+            break
+
+    header = [c.strip().lower() for c in rows[header_idx]]
+
+    def col(name: str) -> int:
+        for i, h in enumerate(header):
+            if name in h:
+                return i
+        return -1
+
+    player_col = col("player")
+    if player_col == -1:
+        player_col = col("name")
+    if player_col == -1:
+        player_col = 0
+
+    discord_col = col("discord")
+    suspension_col = col("suspension state")
+    if suspension_col == -1:
+        suspension_col = col("suspension")
+    ban_col = col("ban state")
+    if ban_col == -1:
+        ban_col = col("ban")
+
+    def _positive(cell: str, keyword: str) -> bool:
+        t = cell.strip().lower()
+        return keyword in t and f"not {keyword}" not in t
+
+    def _cell_status(cell: str) -> str:
+        if _positive(cell, "banned"):
+            return "banned"
+        if _positive(cell, "suspended"):
+            return "suspended"
+        return ""
+
+    new_actions: dict[str, str] = {}
+    new_action_ids: dict[int, str] = {}
+    for row in rows[header_idx + 1 :]:
+        if player_col >= len(row):
+            continue
+        name = row[player_col].strip()
+
+        status = ""
+        if ban_col >= 0 and ban_col < len(row):
+            status = _cell_status(row[ban_col])
+        if not status and suspension_col >= 0 and suspension_col < len(row):
+            status = _cell_status(row[suspension_col])
+        if not status:
+            for cell in row:
+                status = _cell_status(cell)
+                if status:
+                    break
+        if not status:
+            continue  # no positive suspension/ban state for this row
+
+        # Direct Discord IDs from the sheet are more reliable than name matching.
+        if discord_col >= 0 and discord_col < len(row):
+            for match in re.findall(r"\d{15,}", row[discord_col]):
+                new_action_ids[int(match)] = status
+
+        if name:
+            new_actions[name.lstrip("@").lower()] = status
+
+    # Resolve remaining names to Discord IDs via the player history sheet.
+    for name, status in new_actions.items():
+        resolved = _player_history.get(name)
+        if resolved is not None:
+            new_action_ids.setdefault(resolved, status)
+
+    _actions = new_actions
+    _action_ids = new_action_ids
+    log.info(f"Loaded {len(_actions)} action list entries ({len(_action_ids)} matched to Discord IDs)")
+    return _actions
+
+
 # ---- Team roles cache (long-format sheet: Team Name, Player Name, Captain, Co-Captain, Region) ----
 _team_roles: dict[str, list[dict]] = {}  # team name (lower) -> [{name, role, region}]
 
