@@ -652,8 +652,26 @@ _team_roles: dict[str, list[dict]] = {}  # team name (lower) -> [{name, role, re
 
 
 def get_team_players(team_name: str) -> list[dict]:
-    """Return the roster players for a team from the team roles sheet."""
-    return list(_team_roles.get(team_name.strip().lower(), []))
+    """Return a team's players, listing each Discord user once.
+
+    The sheet can list one person under several aliases. Those collapse into the
+    first entry, which takes the highest role found on any of them.
+    """
+    role_order = {"Captain": 0, "Co-Captain": 1, "Player": 2}
+    players: list[dict] = []
+    by_id: dict[int, dict] = {}
+    for entry in _team_roles.get(team_name.strip().lower(), []):
+        player = dict(entry)
+        discord_id = resolve_discord_id(player["name"])
+        if discord_id is not None:
+            existing = by_id.get(discord_id)
+            if existing is not None:
+                if role_order[player["role"]] < role_order[existing["role"]]:
+                    existing["role"] = player["role"]
+                continue
+            by_id[discord_id] = player
+        players.append(player)
+    return players
 
 
 def get_all_team_roles() -> dict[str, list[dict]]:
@@ -793,6 +811,56 @@ def get_known_player_ids() -> set[int]:
     return set(_player_ids)
 
 
+def _parse_player_history(rows: list[list[str]]) -> dict[str, int] | None:
+    """Map each known name to a Discord ID, or return None if columns are missing.
+
+    The sheet holds several side-by-side tables whose rows are unrelated, so a
+    name must only be paired with the Discord ID from its own table.
+    """
+    # Find the header row (must mention Discord and a name column)
+    header_idx = 0
+    for i, row in enumerate(rows):
+        row_lower = [c.strip().lower() for c in row]
+        if any("discord" in c or "player" in c or "name" in c for c in row_lower):
+            header_idx = i
+            break
+
+    header = [c.strip().lower() for c in rows[header_idx]]
+    id_cols = [i for i, h in enumerate(header) if "discord" in h]
+    if not id_cols:
+        id_cols = [i for i, h in enumerate(header) if "id" in h][:1]
+
+    tables: list[tuple[int, int, int | None]] = []  # (id column, first name column, end column)
+    for pos, id_col in enumerate(id_cols):
+        next_id_col = id_cols[pos + 1] if pos + 1 < len(id_cols) else None
+        columns = range(id_col + 1, len(header) if next_id_col is None else next_id_col)
+        name_col = next((i for i in columns if "player" in header[i] or "name" in header[i]), None)
+        if name_col is None:
+            continue
+        # Alias columns run to the end of their table; other tables have one name column.
+        has_aliases = len(id_cols) == 1 or any("alt" in header[i] for i in columns)
+        tables.append((id_col, name_col, next_id_col if has_aliases else name_col + 1))
+
+    if not tables:
+        log.warning(f"Player history CSV missing Discord ID/Player Name columns (found: {header})")
+        return None
+
+    history: dict[str, int] = {}
+    # The rightmost tables hold current data and the leftmost is the change log,
+    # so on a conflict the rightmost table wins.
+    for id_col, name_col, end_col in reversed(tables):
+        table_names: dict[str, int] = {}
+        for row in rows[header_idx + 1 :]:
+            if len(row) <= id_col or not row[id_col].strip().isdigit():
+                continue
+            for cell in row[name_col:end_col]:
+                name = cell.strip().lstrip("@").lower()
+                if name:
+                    table_names[name] = int(row[id_col])
+        history = table_names | history
+    return history
+
+
 async def fetch_player_history() -> dict[str, int]:
     """Fetch the player name history sheet and update the cache."""
     global _player_history, _player_ids
@@ -820,52 +888,10 @@ async def fetch_player_history() -> dict[str, int]:
     if len(rows) < 2:
         return _player_history
 
-    # Find the header row (must mention Discord and a name column)
-    header_idx = 0
-    for i, row in enumerate(rows):
-        row_lower = [c.strip().lower() for c in row]
-        if any("discord" in c or "player" in c or "name" in c for c in row_lower):
-            header_idx = i
-            break
-
-    header = [c.strip().lower() for c in rows[header_idx]]
-
-    def col(name: str) -> int:
-        for i, h in enumerate(header):
-            if name in h:
-                return i
-        return -1
-
-    discord_col = col("discord")
-    if discord_col == -1:
-        discord_col = col("id")
-    name_col = col("player")
-    if name_col == -1:
-        name_col = col("name")
-
-    if discord_col == -1 or name_col == -1:
-        log.warning(f"Player history CSV missing Discord ID/Player Name columns (found: {header})")
+    new_history = _parse_player_history(rows)
+    if new_history is None:
         return _player_history
-
-    new_history: dict[str, int] = {}
-    new_ids: set[int] = set()
-    for row in rows[header_idx + 1 :]:
-        if len(row) <= discord_col:
-            continue
-        discord_id_str = row[discord_col].strip()
-        if not discord_id_str.isdigit():
-            continue
-        discord_id = int(discord_id_str)
-        names: list[str] = []
-        for i in range(name_col, len(row)):
-            cell = row[i].strip()
-            if cell:
-                names.append(cell)
-        if not names:
-            continue
-        new_ids.add(discord_id)
-        for name in names:
-            new_history[name.lstrip("@").lower()] = discord_id
+    new_ids = set(new_history.values())
 
     # Guard against wiping a larger cache with a tiny result (likely fetch failure)
     if len(new_history) < 5 and len(_player_history) > len(new_history):
