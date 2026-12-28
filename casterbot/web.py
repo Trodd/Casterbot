@@ -8100,7 +8100,7 @@ async def schedule_handler(request: web.Request) -> web.Response:
                                 <input type="text" class="admin-input" id="force-create-team-b" placeholder="Team name">
                             </div>
                             <div class="admin-input-group">
-                                <label>Date/Time</label>
+                                <label>Date/Time (Eastern)</label>
                                 <input type="datetime-local" class="admin-input" id="force-create-datetime">
                             </div>
                             <div class="admin-input-group">
@@ -10767,6 +10767,15 @@ async def api_admin_force_delete_handler(request: web.Request) -> web.Response:
         return web.json_response({"success": False, "error": str(e)}, status=500)
 
 
+def _parse_league_datetime(value: str) -> datetime:
+    """Parse an ISO datetime, reading times without an offset as league time (config.TIMEZONE)."""
+    league_tz = dateutil_tz.gettz(config.TIMEZONE)
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=league_tz)
+    return parsed.astimezone(league_tz)
+
+
 async def api_admin_force_create_match_handler(request: web.Request) -> web.Response:
     """Admin API: Force create a match not from the Google Sheet."""
     session, error = await _check_admin(request)
@@ -10791,8 +10800,7 @@ async def api_admin_force_create_match_handler(request: web.Request) -> web.Resp
     
     try:
         # Parse datetime (format: YYYY-MM-DDTHH:MM from datetime-local input)
-        from datetime import datetime as dt
-        match_dt = dt.fromisoformat(datetime_str)
+        match_dt = _parse_league_datetime(datetime_str)
         
         # Generate a unique match_id (manual matches use a special prefix)
         import hashlib
@@ -10896,11 +10904,10 @@ async def api_admin_force_create_finals_handler(request: web.Request) -> web.Res
         return web.json_response({"success": False, "error": "Both teams must be finals-eligible (Master or top 3 Diamond)"}, status=400)
 
     try:
-        from datetime import datetime as dt
         import hashlib
         import time
 
-        match_dt = dt.now()
+        match_dt = datetime.now(tz=dateutil_tz.gettz(config.TIMEZONE))
         hash_input = f"finals:{team_a}:{team_b}:{int(time.time())}"
         match_id = f"finals_{hashlib.md5(hash_input.encode()).hexdigest()[:12]}"
 
@@ -11303,11 +11310,10 @@ async def _ensure_bracket_match(bot, slot: str) -> str | None:
     if not team_a or not team_b or existing_mid:
         return None
 
-    from datetime import datetime as dt
     import hashlib
     import time
 
-    match_dt = dt.now()
+    match_dt = datetime.now(tz=dateutil_tz.gettz(config.TIMEZONE))
     hash_input = f"finals:{slot}:{team_a}:{team_b}:{int(time.time())}"
     match_id = f"finals_{hashlib.md5(hash_input.encode()).hexdigest()[:12]}"
 

@@ -82,7 +82,7 @@ Header: X-API-Key: your-shared-key
     ],
     "match_date": "2026-03-27",
     "match_time": "10:30 PM",
-    "match_timestamp": "2026-03-27T22:30:00",
+    "match_timestamp": 1774665000,
     "stream_channel": 1,
     "has_channel": true,
     "casters": [
