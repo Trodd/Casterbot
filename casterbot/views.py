@@ -30,6 +30,7 @@ from . import config, db, sheets
 MAX_CASTERS = 2
 MAX_CAMOPS = 1
 MAX_SIDELINE = 1
+MAX_ROSTER_CHARS = 900  # Per team; Discord allows 4000 characters across the whole message
 
 
 class ConfirmView(View):
@@ -136,6 +137,36 @@ def _build_claim_text(match: dict | None, claims: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def _build_team_roster_text(team_name: str) -> str:
+    """List a team's players by role, as plain names so that nobody is pinged."""
+    players = sheets.get_team_players(team_name)
+    if not players:
+        players = (sheets.get_team_roster(team_name) or {}).get("players", [])
+
+    role_order = {"Captain": 0, "Co-Captain": 1, "Player": 2}
+    role_tags = {"Captain": " (C)", "Co-Captain": " (CC)", "Manager": " (Manager)"}
+    players = sorted(players, key=lambda p: (role_order.get(p["role"], 3), p["name"].lower()))
+
+    def escape(text: str) -> str:
+        return discord.utils.escape_mentions(discord.utils.escape_markdown(text))
+
+    names = ""
+    for i, player in enumerate(players):
+        entry = escape(player["name"]) + role_tags.get(player["role"], "")
+        if len(names) + len(entry) > MAX_ROSTER_CHARS:
+            names += f" +{len(players) - i} more"
+            break
+        names += f", {entry}" if names else entry
+    return f"**{escape(team_name)}:** {names or '*No roster found*'}"
+
+
+def _build_rosters_text(match: dict) -> str:
+    """Build the roster section of the claim container."""
+    return "\n".join(
+        ["**Rosters**", _build_team_roster_text(match["team_a"]), _build_team_roster_text(match["team_b"])]
+    )
+
+
 class ClaimView(LayoutView):
     """Persistent layout view with Caster 1-2, Cam Op buttons inside a container."""
 
@@ -214,8 +245,10 @@ class ClaimView(LayoutView):
         )
         
         # Build container with all buttons, separated by a line
+        roster_items = [Separator(), TextDisplay(_build_rosters_text(match))] if match else []
         container = Container(
             TextDisplay(content),
+            *roster_items,
             ActionRow(*caster_buttons),
             Separator(),
             TextDisplay("**Broadcast Controls**"),
